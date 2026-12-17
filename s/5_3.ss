@@ -2499,7 +2499,8 @@
   (let ([$bignum-trailing-zero-bits (foreign-procedure __atomic "(cs)s_big_trailing_zero_bits" (ptr) ptr)]
         [slim 32]
         [klim 100]
-        [t3lim 512])
+        [t3lim 512]
+        [ssalim 4000])
     ; toom3 and toom4 were adapted from
     ; https://github.com/casevh/DecInt/blob/master/DecInt.py#L451
     ; under the BSD license
@@ -2545,6 +2546,8 @@
          (karatsuba x y)]
         [(and (fx< xl t3lim) (fx< yl t3lim))
          (toom3 x y)]
+        [(and (fx>= xl ssalim) (fx>= yl ssalim))
+         (ssa x y)]
         [else
          (let* ((k (fx* (fxquotient (fxmax xl yl) 4) (constant bigit-bits)))
                 (x0 (ash x (fx* -3 k)))
@@ -2624,9 +2627,169 @@
                           (- c1 (karatsuba (- x-lo x-hi) (- y-lo y-hi)))])])])
           (+ c0 (integer-ash (+ c0 c1-c2) k) (integer-ash c1 (fx* 2 k))))]))
 
+    ;; Schonhage-Strassen multiplication, using only integer arithmetic.
+    ;; Each operand is cut into M-bit pieces, so the product is the
+    ;; convolution of the two sequences of pieces. The convolution is
+    ;; computed with a length-K transform (K = 2^k) on integers modulo
+    ;; 2^N + 1, where w = 2^(2N/K) is a primitive K-th root of unity, so
+    ;; multiplying by a power of w is a shift. There are few enough pieces
+    ;; that the convolution does not wrap around. Each coefficient of the
+    ;; product is a sum of at most K/2 products of pieces, so it is less
+    ;; than 2^(2M + k - 1), and the inverse transform yields K times it,
+    ;; which is less than 2^(2M + 2k - 1); N >= 2M + 2k, so that value is
+    ;; recovered exactly. A third argument, used by tests, gives k instead
+    ;; of letting ssa choose it.
+    (define ssa
+      (case-lambda
+        [(x y) (ssa x y #f)]
+        [(x y k)
+         (cond
+           [(or (eqv? x 0) (eqv? y 0)) 0]
+           [else
+            (let ([p (ssa-nonnegative (abs x) (abs y) k)])
+              (if (eq? (negative? x) (negative? y)) p (- p)))])]))
+
+    (define (ssa-nonnegative x y k)
+      (define (ceiling-quotient a b) (fxquotient (fx+ a (fx- b 1)) b))
+      ;; the smallest N >= 2M + 2k that is a multiple of K/2, so that 2N/K
+      ;; is an integer
+      (define (ring-bits k M)
+        (let ([half-K (fxsll 1 (fx- k 1))])
+          (fx* half-K (ceiling-quotient (fx+ (fx* 2 M) (fx* 2 k)) half-K))))
+      ;; an estimate of the time for K = 2^k pieces: k levels of additions
+      ;; and shifts on K numbers of N bits, plus K products of N-bit
+      ;; numbers; the constants were measured
+      (define (cost k bits)
+        (let ([N (ring-bits k (ceiling-quotient bits (fxsll 1 k)))])
+          (* (expt 2 k) (+ (* k (+ N 256)) (quotient (* N (isqrt N)) 8)))))
+      (let* ([xbits (integer-length x)]
+             [ybits (integer-length y)]
+             [bits (fx+ xbits ybits)]
+             [k (or k
+                    (let ([k-max (fx+ (fxsrl (integer-length bits) 1) 2)])
+                      (let loop ([k 2] [best-k 1] [best-cost (cost 1 bits)])
+                        (if (fx> k k-max)
+                            best-k
+                            (let ([c (cost k bits)])
+                              (if (< c best-cost)
+                                  (loop (fx+ k 1) k c)
+                                  (loop (fx+ k 1) best-k best-cost)))))))]
+             [K (fxsll 1 k)]
+             ;; the product has at most (pieces of x) + (pieces of y) - 1
+             ;; pieces, which is less than bits/M + 1, so at most K
+             [M (ceiling-quotient bits K)]
+             [N (ring-bits k M)]
+             [w-bits (fxquotient (fx* 2 N) K)] ; w = 2^w-bits
+             [modulus (+ (ash 1 N) 1)])
+
+        ;; Each value in a transform is a magnitude in one vector and a
+        ;; sign in another. Values are not reduced modulo 2^N + 1, except
+        ;; that shifts and products fold them back to about N bits, and
+        ;; they grow by at most a bit for each level of additions. Keeping
+        ;; magnitudes nonnegative keeps the bignum operations on their
+        ;; fastest paths and avoids any operations just to reduce.
+
+        ;; stores (-1)^neg1 * m1 + (-1)^neg2 * m2 at index i
+        (define (store-sum! a neg i m1 neg1 m2 neg2)
+          (cond
+            [(eq? neg1 neg2) (vector-set! a i (+ m1 m2)) (vector-set! neg i neg1)]
+            [(< m1 m2) (vector-set! a i (- m2 m1)) (vector-set! neg i neg2)]
+            [else (vector-set! a i (- m1 m2)) (vector-set! neg i neg1)]))
+
+        ;; stores (-1)^neg1 * m * 2^s, for s in [0, N), at index i:
+        ;; m = hi*2^(N - s) + lo and 2^N = -1, so m * 2^s = lo*2^s - hi
+        (define (store-shifted! a neg i m neg1 s)
+          (if (or (fx= s 0) (eqv? m 0))
+              (begin (vector-set! a i m) (vector-set! neg i neg1))
+              (let ([n-s (fx- N s)])
+                (store-sum! a neg i
+                            (ash (bitwise-bit-field m 0 n-s) s) neg1
+                            (ash m (fx- n-s)) (not neg1)))))
+
+        ;; stores (-1)^neg1 * t at index i: t = hi*2^N + lo = lo - hi
+        (define (store-folded! a neg i t neg1)
+          (store-sum! a neg i
+                      (bitwise-bit-field t 0 N) neg1
+                      (ash t (fx- N)) (not neg1)))
+
+        ;; in place; input in natural order, output in bit-reversed order
+        (define (forward! a neg)
+          (let loop ([len K])
+            (unless (fx= len 1)
+              (let ([half (fxsrl len 1)]
+                    [w-step (fx* w-bits (fxquotient K len))])
+                (do ([s 0 (fx+ s len)]) ((fx= s K))
+                  (do ([j 0 (fx+ j 1)]) ((fx= j half))
+                    (let* ([i (fx+ s j)] [i2 (fx+ i half)]
+                           [u (vector-ref a i)] [neg-u (vector-ref neg i)]
+                           [v (vector-ref a i2)] [neg-v (vector-ref neg i2)])
+                      (cond
+                        [(eqv? v 0) ; u + v = u - v = u
+                         (store-shifted! a neg i2 u neg-u (fx* j w-step))]
+                        [else
+                         (store-sum! a neg i u neg-u v neg-v)
+                         (store-sum! a neg i2 u neg-u v (not neg-v))
+                         (store-shifted! a neg i2 (vector-ref a i2) (vector-ref neg i2)
+                                         (fx* j w-step))])))))
+              (loop (fxsrl len 1)))))
+
+        ;; in place, but without the division by K; input in bit-reversed
+        ;; order, output in natural order; w^-j = 2^(2N - j*w-step), which
+        ;; is -2^(N - j*w-step)
+        (define (inverse! a neg)
+          (let loop ([len 2])
+            (unless (fx> len K)
+              (let ([half (fxsrl len 1)]
+                    [w-step (fx* w-bits (fxquotient K len))])
+                (do ([s 0 (fx+ s len)]) ((fx= s K))
+                  (do ([j 0 (fx+ j 1)]) ((fx= j half))
+                    (let ([i (fx+ s j)] [i2 (fx+ s j half)])
+                      (unless (fx= j 0)
+                        (store-shifted! a neg i2 (vector-ref a i2) (not (vector-ref neg i2))
+                                        (fx- N (fx* j w-step))))
+                      (let ([u (vector-ref a i)] [neg-u (vector-ref neg i)]
+                            [v (vector-ref a i2)] [neg-v (vector-ref neg i2)])
+                        (store-sum! a neg i u neg-u v neg-v)
+                        (store-sum! a neg i2 u neg-u v (not neg-v)))))))
+              (loop (fxsll len 1)))))
+
+        (define (pieces z zbits)
+          (let ([a (make-vector K 0)])
+            (do ([i 0 (fx+ i 1)] [start 0 (fx+ start M)])
+                ((fx>= start zbits) a)
+              (vector-set! a i (bitwise-bit-field z start (fx+ start M))))))
+
+        ;; the sum of c[i] * 2^(M*(i - lo)) for lo <= i < hi, by halves
+        (define (combine c lo hi)
+          (if (fx= (fx- hi lo) 1)
+              (vector-ref c lo)
+              (let ([mid (fxsrl (fx+ lo hi) 1)])
+                (+ (combine c lo mid)
+                   (ash (combine c mid hi) (fx* M (fx- mid lo)))))))
+
+        (let ([a (pieces x xbits)] [neg-a (make-vector K #f)])
+          (forward! a neg-a)
+          (if (eqv? x y) ; squaring needs only one forward transform
+              (do ([i 0 (fx+ i 1)]) ((fx= i K))
+                (let ([u (vector-ref a i)])
+                  (store-folded! a neg-a i (* u u) #f)))
+              (let ([b (pieces y ybits)] [neg-b (make-vector K #f)])
+                (forward! b neg-b)
+                (do ([i 0 (fx+ i 1)]) ((fx= i K))
+                  (store-folded! a neg-a i (* (vector-ref a i) (vector-ref b i))
+                                 (not (eq? (vector-ref neg-a i) (vector-ref neg-b i)))))))
+          (inverse! a neg-a)
+          ;; reduce to [0, 2^N], where K times each coefficient is
+          (do ([i 0 (fx+ i 1)]) ((fx= i K))
+            (store-folded! a neg-a i (vector-ref a i) (vector-ref neg-a i))
+            (when (and (vector-ref neg-a i) (not (eqv? (vector-ref a i) 0)))
+              (vector-set! a i (- modulus (vector-ref a i)))))
+          (ash (combine a 0 K) (fx- k)))))
+
     (set! $toom3 toom3)
     (set! $toom4 toom4)
     (set! $karatsuba karatsuba)
+    (set! $ssa ssa)
 
    (lambda (who x y)
     (cond

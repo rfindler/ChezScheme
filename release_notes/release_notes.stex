@@ -228,6 +228,15 @@ accuracy of \scheme{log} and \scheme{atanh} for some complex arguments. Fallback
 implementations for \scheme{log1p} and the inverse hyperbolic functions are now
 also slightly more accurate.
 
+\subsection{Faster multiplication of large exact integers (10.5.0)}
+
+Multiplication of exact integers that are both at least 4,000
+bigits (128,000 bits) long now uses the Sch\"onhage--Strassen
+algorithm, which takes time close to linear in the operands' length.
+For example, multiplying two 64-million-bit integers is more than
+four times as fast as before. Operations that are built on multiplication,
+such as division and printing of large integers, are also faster.
+
 \subsection{Floating-point performance improvements (10.5.0)}
 
 Improve unboxing of floating-point arguments to \scheme{flbit-field}

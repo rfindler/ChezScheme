@@ -1897,6 +1897,8 @@
     ($same-as-sb? #%$toom4 (- (expt 3 3000) 1) (+ (expt 7 2000) 3))
     ;; 595 and 615 bigits: split in four
     ($same-as-sb? #%$toom4 (- (expt 3 12000) 1) (+ (expt 7 7000) 3))
+    ;; 10006 and 10089 bigits: Schonhage-Strassen
+    ($same-as-sb? #%$toom4 (- (expt 3 202000) 1) (+ (expt 7 115000) 3))
     ;; squaring
     ($same-as-sb? #%$toom4 (- (expt 3 12000) 1) (- (expt 3 12000) 1))
     ;; a fixnum operand
@@ -1911,6 +1913,42 @@
     ;; all-ones operands: every bit next to a split point is set
     ($same-as-sb? #%$toom4 (- (expt 2 20000) 1) (- (expt 2 19500) 1))
       
+    ($same-as-sb? #%$toom4 (- (expt 2 20000) 1) (- (expt 2 19500) 1))
+
+    ;; ssa
+    ;; a zero operand
+    (eqv? (#%$ssa 0 (- (expt 3 1000) 1)) 0)
+    (eqv? (#%$ssa (- (expt 3 1000) 1) 0) 0)
+    ;; the number of pieces, K, grows with the operands
+    ($same-as-sb? #%$ssa 1 1)                                       ; K = 2
+    ($same-as-sb? #%$ssa 3 5)                                       ; K = 4
+    ($same-as-sb? #%$ssa (+ (expt 2 100) 1) (- (expt 3 100) 2))     ; K = 32
+    ($same-as-sb? #%$ssa (- (expt 3 1000) 1) (+ (expt 7 500) 3))    ; K = 64
+    ($same-as-sb? #%$ssa (- (expt 3 12000) 1) (+ (expt 7 7000) 3))  ; K = 256
+    ;; a fixnum operand; the product has exactly K = 64 pieces
+    ($same-as-sb? #%$ssa 7 (- (expt 3 1000) 1))
+    ($same-as-sb? #%$ssa (- (expt 3 1000) 1) 7)
+    ;; one short operand
+    ($same-as-sb? #%$ssa (+ (expt 2 100) 1) (- (expt 3 12000) 1))
+    ;; negative operands
+    ($same-as-sb? #%$ssa (- 1 (expt 3 12000)) (+ (expt 7 7000) 3))
+    ($same-as-sb? #%$ssa (+ (expt 7 7000) 3) (- 1 (expt 3 12000)))
+    ($same-as-sb? #%$ssa (- 1 (expt 3 12000)) (- -3 (expt 7 7000)))
+    ;; squaring, which transforms only one operand
+    ($same-as-sb? #%$ssa (- (expt 3 12000) 1) (- (expt 3 12000) 1))
+    ($same-as-sb? #%$ssa (- 1 (expt 3 12000)) (- (expt 3 12000) 1))
+    ;; not squaring: different operands of the same length
+    ($same-as-sb? #%$ssa (- (expt 2 20000) 1) (+ (expt 2 19999) 1))
+    ;; all-ones operands: every piece is as large as it can be
+    ($same-as-sb? #%$ssa (- (expt 2 20000) 1) (- (expt 2 19500) 1))
+    ($same-as-sb? #%$ssa (- (expt 2 20000) 1) (- (expt 2 20000) 1))
+    ;; all-ones operands with 32 pieces each, K = 64, and M = 30, so the
+    ;; middle coefficient of the product is almost 2^65, and the ring
+    ;; needs N > 64; the bound N >= 2M + k = 66 is rounded up to N = 96
+    ($same-as-sb? #%$ssa (- (expt 2 960) 1) (- (expt 2 959) 1))
+    ;; powers of 2: all pieces but one are 0
+    ($same-as-sb? #%$ssa (expt 2 5000) (expt 2 3000))
+
     (error? ; #f is not a fixnum
       (* 3 #f))
     (error? ; #f is not a fixnum
