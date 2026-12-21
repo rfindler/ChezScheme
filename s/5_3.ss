@@ -2627,6 +2627,26 @@
                           (- c1 (karatsuba (- x-lo x-hi) (- y-lo y-hi)))])])])
           (+ c0 (integer-ash (+ c0 c1-c2) k) (integer-ash c1 (fx* 2 k))))]))
 
+    ;; coverage instrumentation for ssa (not for upstream):
+    ;; ($ssa-coverage) returns the probe counters and their descriptions
+    (define-syntax cov!
+      (syntax-rules ()
+        [(_ i label) (vector-set! cov i (fx+ (vector-ref cov i) 1))]))
+    (define-syntax cov-or ; counts which of three outcomes happened
+      (syntax-rules ()
+        [(_ i label a b) (cond [a (cov! i label) #t] [b (cov! (fx+ i 1) label) #t] [else (cov! (fx+ i 2) label) #f])]))
+    (define-syntax cov-and
+      (syntax-rules ()
+        [(_ i label a b) (cond [(not a) (cov! i label) #f] [b (cov! (fx+ i 1) label) #t] [else (cov! (fx+ i 2) label) #f])]))
+    (define-syntax cov-<
+      (syntax-rules ()
+        [(_ i label x y) (let ([p x] [q y])
+                           (cond [(< p q) (cov! i label) #t]
+                                 [(= p q) (cov! (fx+ i 1) label) #f]
+                                 [else (cov! (fx+ i 2) label) #f]))]))
+    (define cov (make-vector 75 0))
+    (define cov-names '#("line 2666: ssa: two arguments" "line 2668: ssa: three arguments" "condition 2670: ssa, (or (eqv? x 0) (eqv? y 0)): x = 0" "condition 2670: ssa, (or (eqv? x 0) (eqv? y 0)): x not 0, y = 0" "condition 2670: ssa, (or (eqv? x 0) (eqv? y 0)): neither is 0" "branch 2671: ssa: an operand is 0" "branch 2673: ssa: both operands nonzero" "value 2675: signs: both negative" "value 2676: signs: x negative" "value 2677: signs: y negative" "value 2678: signs: both positive" "branch 2681: ssa: product positive" "branch 2682: ssa: product negative" "line 2695: cost" "line 2698: ssa-nonnegative" "branch 2703: k: given by the caller" "branch 2705: k: chosen by cost" "branch 2709: k choice: done" "relational 2711: k choice: cost vs best so far: <" "relational 2711: k choice: cost vs best so far: =" "relational 2711: k choice: cost vs best so far: >" "branch 2712: k choice: new best" "branch 2713: k choice: not better" "branch 2733: store-sum!: same signs" "relational 2735: store-sum!: m1 vs m2: <" "relational 2735: store-sum!: m1 vs m2: =" "relational 2735: store-sum!: m1 vs m2: >" "branch 2736: store-sum!: m1 < m2" "branch 2739: store-sum!: m1 >= m2" "condition 2745: store-shifted!, (or (fx= s 0) (eqv? m 0)): s = 0" "condition 2745: store-shifted!, (or (fx= s 0) (eqv? m 0)): s not 0, m = 0" "condition 2745: store-shifted!, (or (fx= s 0) (eqv? m 0)): neither is 0" "branch 2747: store-shifted!: nothing to shift" "branch 2750: store-shifted!: shift" "line 2757: store-folded!" "line 2764: forward!" "branch 2777: forward!: v is 0, first level" "branch 2778: forward!: v is 0, later level" "branch 2781: forward!: v nonzero" "line 2792: inverse!" "branch 2801: inverse!: j is 0, no twiddle" "branch 2803: inverse!: twiddle" "line 2813: pieces" "loop 2818: pieces: stopped exactly at the length (top piece full)" "loop 2819: pieces: stopped past the length (top piece partial)" "loop 2821: pieces: one piece" "loop 2822: pieces: more than one piece" "branch 2829: combine: one coefficient" "branch 2831: combine: split in two" "value 2836: k: 1" "value 2836: k: 2" "value 2836: k: 3" "value 2837: k: 4" "value 2837: k: 5" "value 2837: k: 6" "value 2838: k: 7" "value 2838: k: 8" "value 2838: k: 9" "value 2839: k: 10" "value 2839: k: 11" "value 2839: k: 12" "value 2840: k: 13" "value 2841: k: 14 or more" "value 2844: N - (2M + 2k): 0, no room to spare" "value 2845: N - (2M + 2k): K/2 - 2, the most rounding up gives" "value 2846: N - (2M + 2k): in between" "value 2848: product pieces: exactly K" "value 2849: product pieces: fewer than K" "branch 2855: ssa-nonnegative: squaring" "branch 2860: ssa-nonnegative: two operands" "line 2867: ssa-nonnegative: reduce" "condition 2870: reduce, (and negative (not zero)): positive" "condition 2870: reduce, (and negative (not zero)): negative and nonzero" "condition 2870: reduce, (and negative (not zero)): negative and zero" "line 2873: ssa-nonnegative: combine"))
+
     ;; Schonhage-Strassen multiplication, using only integer arithmetic.
     ;; Each operand is cut into M-bit pieces, so the product is the
     ;; convolution of the two sequences of pieces. The convolution is
@@ -2641,13 +2661,23 @@
     ;; of letting ssa choose it.
     (define ssa
       (case-lambda
-        [(x y) (ssa x y #f)]
+        [(x y) (cov! 0 "line ssa: two arguments") (ssa x y #f)]
         [(x y k)
+         (cov! 1 "line ssa: three arguments")
          (cond
-           [(or (eqv? x 0) (eqv? y 0)) 0]
+           [(cov-or 2 "condition ssa, (or (eqv? x 0) (eqv? y 0)): x = 0 | x not 0, y = 0 | neither is 0" (eqv? x 0) (eqv? y 0))
+            (cov! 5 "branch ssa: an operand is 0") 0]
            [else
+            (cov! 6 "branch ssa: both operands nonzero")
+            (cond
+              [(and (negative? x) (negative? y)) (cov! 7 "value signs: both negative")]
+              [(negative? x) (cov! 8 "value signs: x negative")]
+              [(negative? y) (cov! 9 "value signs: y negative")]
+              [else (cov! 10 "value signs: both positive")])
             (let ([p (ssa-nonnegative (abs x) (abs y) k)])
-              (if (eq? (negative? x) (negative? y)) p (- p)))])]))
+              (if (eq? (negative? x) (negative? y))
+                  (begin (cov! 11 "branch ssa: product positive") p)
+                  (begin (cov! 12 "branch ssa: product negative") (- p))))])]))
 
     (define (ssa-nonnegative x y k)
       (define (ceiling-quotient a b) (fxquotient (fx+ a (fx- b 1)) b))
@@ -2660,20 +2690,25 @@
       ;; and shifts on K numbers of N bits, plus K products of N-bit
       ;; numbers; the constants were measured
       (define (cost k bits)
+        (cov! 13 "line cost")
         (let ([N (ring-bits k (ceiling-quotient bits (fxsll 1 k)))])
           (* (expt 2 k) (+ (* k (+ N 256)) (quotient (* N (isqrt N)) 8)))))
+      (cov! 14 "line ssa-nonnegative")
       (let* ([xbits (integer-length x)]
              [ybits (integer-length y)]
              [bits (fx+ xbits ybits)]
-             [k (or k
-                    (let ([k-max (fx+ (fxsrl (integer-length bits) 1) 2)])
-                      (let loop ([k 2] [best-k 1] [best-cost (cost 1 bits)])
-                        (if (fx> k k-max)
-                            best-k
-                            (let ([c (cost k bits)])
-                              (if (< c best-cost)
-                                  (loop (fx+ k 1) k c)
-                                  (loop (fx+ k 1) best-k best-cost)))))))]
+             [k (if k
+                    (begin (cov! 15 "branch k: given by the caller") k)
+                    (begin
+                      (cov! 16 "branch k: chosen by cost")
+                      (let ([k-max (fx+ (fxsrl (integer-length bits) 1) 2)])
+                        (let loop ([k 2] [best-k 1] [best-cost (cost 1 bits)])
+                          (if (fx> k k-max)
+                              (begin (cov! 17 "branch k choice: done") best-k)
+                              (let ([c (cost k bits)])
+                                (if (cov-< 18 "relational k choice: cost vs best so far" c best-cost)
+                                    (begin (cov! 21 "branch k choice: new best") (loop (fx+ k 1) k c))
+                                    (begin (cov! 22 "branch k choice: not better") (loop (fx+ k 1) best-k best-cost)))))))))]
              [K (fxsll 1 k)]
              ;; the product has at most (pieces of x) + (pieces of y) - 1
              ;; pieces, which is less than bits/M + 1, so at most K
@@ -2692,28 +2727,39 @@
         ;; stores (-1)^neg1 * m1 + (-1)^neg2 * m2 at index i
         (define (store-sum! a neg i m1 neg1 m2 neg2)
           (cond
-            [(eq? neg1 neg2) (vector-set! a i (+ m1 m2)) (vector-set! neg i neg1)]
-            [(< m1 m2) (vector-set! a i (- m2 m1)) (vector-set! neg i neg2)]
-            [else (vector-set! a i (- m1 m2)) (vector-set! neg i neg1)]))
+            [(eq? neg1 neg2)
+             (cov! 23 "branch store-sum!: same signs")
+             (vector-set! a i (+ m1 m2)) (vector-set! neg i neg1)]
+            [(cov-< 24 "relational store-sum!: m1 vs m2" m1 m2)
+             (cov! 27 "branch store-sum!: m1 < m2")
+             (vector-set! a i (- m2 m1)) (vector-set! neg i neg2)]
+            [else
+             (cov! 28 "branch store-sum!: m1 >= m2")
+             (vector-set! a i (- m1 m2)) (vector-set! neg i neg1)]))
 
         ;; stores (-1)^neg1 * m * 2^s, for s in [0, N), at index i:
         ;; m = hi*2^(N - s) + lo and 2^N = -1, so m * 2^s = lo*2^s - hi
         (define (store-shifted! a neg i m neg1 s)
-          (if (or (fx= s 0) (eqv? m 0))
-              (begin (vector-set! a i m) (vector-set! neg i neg1))
+          (if (cov-or 29 "condition store-shifted!, (or (fx= s 0) (eqv? m 0)): s = 0 | s not 0, m = 0 | neither is 0" (fx= s 0) (eqv? m 0))
+              (begin
+                (cov! 32 "branch store-shifted!: nothing to shift")
+                (vector-set! a i m) (vector-set! neg i neg1))
               (let ([n-s (fx- N s)])
+                (cov! 33 "branch store-shifted!: shift")
                 (store-sum! a neg i
                             (ash (bitwise-bit-field m 0 n-s) s) neg1
                             (ash m (fx- n-s)) (not neg1)))))
 
         ;; stores (-1)^neg1 * t at index i: t = hi*2^N + lo = lo - hi
         (define (store-folded! a neg i t neg1)
+          (cov! 34 "line store-folded!")
           (store-sum! a neg i
                       (bitwise-bit-field t 0 N) neg1
                       (ash t (fx- N)) (not neg1)))
 
         ;; in place; input in natural order, output in bit-reversed order
         (define (forward! a neg)
+          (cov! 35 "line forward!")
           (let loop ([len K])
             (unless (fx= len 1)
               (let ([half (fxsrl len 1)]
@@ -2725,8 +2771,12 @@
                            [v (vector-ref a i2)] [neg-v (vector-ref neg i2)])
                       (cond
                         [(eqv? v 0) ; u + v = u - v = u
+                         (if (fx= len K)
+                             (cov! 36 "branch forward!: v is 0, first level")
+                             (cov! 37 "branch forward!: v is 0, later level"))
                          (store-shifted! a neg i2 u neg-u (fx* j w-step))]
                         [else
+                         (cov! 38 "branch forward!: v nonzero")
                          (store-sum! a neg i u neg-u v neg-v)
                          (store-sum! a neg i2 u neg-u v (not neg-v))
                          (store-shifted! a neg i2 (vector-ref a i2) (vector-ref neg i2)
@@ -2737,6 +2787,7 @@
         ;; order, output in natural order; w^-j = 2^(2N - j*w-step), which
         ;; is -2^(N - j*w-step)
         (define (inverse! a neg)
+          (cov! 39 "line inverse!")
           (let loop ([len 2])
             (unless (fx> len K)
               (let ([half (fxsrl len 1)]
@@ -2744,9 +2795,12 @@
                 (do ([s 0 (fx+ s len)]) ((fx= s K))
                   (do ([j 0 (fx+ j 1)]) ((fx= j half))
                     (let ([i (fx+ s j)] [i2 (fx+ s j half)])
-                      (unless (fx= j 0)
-                        (store-shifted! a neg i2 (vector-ref a i2) (not (vector-ref neg i2))
-                                        (fx- N (fx* j w-step))))
+                      (if (fx= j 0)
+                          (cov! 40 "branch inverse!: j is 0, no twiddle")
+                          (begin
+                            (cov! 41 "branch inverse!: twiddle")
+                            (store-shifted! a neg i2 (vector-ref a i2) (not (vector-ref neg i2))
+                                            (fx- N (fx* j w-step)))))
                       (let ([u (vector-ref a i)] [neg-u (vector-ref neg i)]
                             [v (vector-ref a i2)] [neg-v (vector-ref neg i2)])
                         (store-sum! a neg i u neg-u v neg-v)
@@ -2754,42 +2808,74 @@
               (loop (fxsll len 1)))))
 
         (define (pieces z zbits)
+          (cov! 42 "line pieces")
           (let ([a (make-vector K 0)])
             (do ([i 0 (fx+ i 1)] [start 0 (fx+ start M)])
-                ((fx>= start zbits) a)
+                ((fx>= start zbits)
+                 (if (fx= start zbits)
+                     (cov! 43 "loop pieces: stopped exactly at the length (top piece full)")
+                     (cov! 44 "loop pieces: stopped past the length (top piece partial)"))
+                 (if (fx= i 1)
+                     (cov! 45 "loop pieces: one piece")
+                     (cov! 46 "loop pieces: more than one piece"))
+                 a)
               (vector-set! a i (bitwise-bit-field z start (fx+ start M))))))
 
         ;; the sum of c[i] * 2^(M*(i - lo)) for lo <= i < hi, by halves
         (define (combine c lo hi)
           (if (fx= (fx- hi lo) 1)
-              (vector-ref c lo)
+              (begin (cov! 47 "branch combine: one coefficient") (vector-ref c lo))
               (let ([mid (fxsrl (fx+ lo hi) 1)])
+                (cov! 48 "branch combine: split in two")
                 (+ (combine c lo mid)
                    (ash (combine c mid hi) (fx* M (fx- mid lo)))))))
+
+        (case k
+          [(1) (cov! 49 "value k: 1")] [(2) (cov! 50 "value k: 2")] [(3) (cov! 51 "value k: 3")]
+          [(4) (cov! 52 "value k: 4")] [(5) (cov! 53 "value k: 5")] [(6) (cov! 54 "value k: 6")]
+          [(7) (cov! 55 "value k: 7")] [(8) (cov! 56 "value k: 8")] [(9) (cov! 57 "value k: 9")]
+          [(10) (cov! 58 "value k: 10")] [(11) (cov! 59 "value k: 11")] [(12) (cov! 60 "value k: 12")]
+          [(13) (cov! 61 "value k: 13")]
+          [else (cov! 62 "value k: 14 or more")])
+        (let ([slack (fx- N (fx+ (fx* 2 M) (fx* 2 k)))]) ; even, except when k is 1
+          (cond
+            [(fx= slack 0) (cov! 63 "value N - (2M + 2k): 0, no room to spare")]
+            [(and (fx> k 1) (fx= slack (fx- (fxsrl K 1) 2))) (cov! 64 "value N - (2M + 2k): K/2 - 2, the most rounding up gives")]
+            [else (cov! 65 "value N - (2M + 2k): in between")]))
+        (if (fx= (fx+ (ceiling-quotient xbits M) (ceiling-quotient ybits M) -1) K)
+            (cov! 66 "value product pieces: exactly K")
+            (cov! 67 "value product pieces: fewer than K"))
 
         (let ([a (pieces x xbits)] [neg-a (make-vector K #f)])
           (forward! a neg-a)
           (if (eqv? x y) ; squaring needs only one forward transform
-              (do ([i 0 (fx+ i 1)]) ((fx= i K))
-                (let ([u (vector-ref a i)])
-                  (store-folded! a neg-a i (* u u) #f)))
+              (begin
+                (cov! 68 "branch ssa-nonnegative: squaring")
+                (do ([i 0 (fx+ i 1)]) ((fx= i K))
+                  (let ([u (vector-ref a i)])
+                    (store-folded! a neg-a i (* u u) #f))))
               (let ([b (pieces y ybits)] [neg-b (make-vector K #f)])
+                (cov! 69 "branch ssa-nonnegative: two operands")
                 (forward! b neg-b)
                 (do ([i 0 (fx+ i 1)]) ((fx= i K))
                   (store-folded! a neg-a i (* (vector-ref a i) (vector-ref b i))
                                  (not (eq? (vector-ref neg-a i) (vector-ref neg-b i)))))))
           (inverse! a neg-a)
           ;; reduce to [0, 2^N], where K times each coefficient is
+          (cov! 70 "line ssa-nonnegative: reduce")
           (do ([i 0 (fx+ i 1)]) ((fx= i K))
             (store-folded! a neg-a i (vector-ref a i) (vector-ref neg-a i))
-            (when (and (vector-ref neg-a i) (not (eqv? (vector-ref a i) 0)))
+            (when (cov-and 71 "condition reduce, (and negative (not zero)): positive | negative and nonzero | negative and zero"
+                           (vector-ref neg-a i) (not (eqv? (vector-ref a i) 0)))
               (vector-set! a i (- modulus (vector-ref a i)))))
+          (cov! 74 "line ssa-nonnegative: combine")
           (ash (combine a 0 K) (fx- k)))))
 
     (set! $toom3 toom3)
     (set! $toom4 toom4)
     (set! $karatsuba karatsuba)
     (set! $ssa ssa)
+    (set! $ssa-coverage (lambda () (values cov cov-names)))
 
    (lambda (who x y)
     (cond

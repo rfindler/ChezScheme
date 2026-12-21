@@ -2471,6 +2471,7 @@
   ($src-condition-start [flags single-valued])
   ($sremprop [flags single-valued])
   ($ssa [flags single-valued])
+  ($ssa-coverage [flags])
   ($syntax-with-source-of [flags single-valued])
   ($stencil-vector-fill-set! [sig [(sub-ptr uptr ptr) -> (void)]] [flags true])
   ($stencil-vector-do-update [sig [(stencil-vector uptr uptr ptr ...) -> (stencil-vector)]] [flags true])
